@@ -71,6 +71,17 @@ fn handle_result<T>(result: Result<T, object_store::Error>) -> Result<T, Storage
     result.map_err(|err| StorageError::Other(err.to_string()))
 }
 
+fn validate_length(bytes: Bytes, expected_len: u64) -> Result<Bytes, StorageError> {
+    let actual_len = bytes.len() as u64;
+    if actual_len == expected_len {
+        Ok(bytes)
+    } else {
+        Err(StorageError::Other(format!(
+            "Unexpected length of bytes returned, expected {expected_len}, got {actual_len}"
+        )))
+    }
+}
+
 /// An asynchronous store backed by an [`object_store::ObjectStore`].
 pub struct AsyncObjectStore<T> {
     object_store: T,
@@ -103,12 +114,27 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+        let path = key_to_path(key);
         let mut byte_ranges = byte_ranges.fuse().peekable();
         let first = byte_ranges.next();
         // Use a plain GET for a single full range to avoid an extra HEAD request.
         if first == Some(ByteRange::from(..)) && byte_ranges.peek().is_none() {
-            let bytes = self.get(key).await?;
-            return Ok(bytes.map(|bytes| stream::iter([Ok(bytes)]).boxed()));
+            match self.object_store.get(&path).await {
+                Ok(get) => {
+                    let expected_len = get.meta.size;
+                    let bytes = handle_result(get.bytes().await)?;
+                    return Ok(Some(
+                        stream::iter([validate_length(bytes, expected_len)]).boxed(),
+                    ));
+                }
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                // object_store 0.14 wraps the missing Content-Length error in a private type.
+                Err(object_store::Error::Generic {
+                    store: "HTTP",
+                    source,
+                }) if source.to_string() == "Content-Length Header missing from response" => {}
+                Err(err) => return Err(StorageError::Other(err.to_string())),
+            }
         }
 
         let Some(size) = self.size_key(key).await? else {
@@ -119,23 +145,11 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
             .chain(byte_ranges)
             .map(|byte_range| byte_range.to_range(size))
             .collect::<Vec<_>>();
-        let get_ranges = handle_result_notfound(
-            self.object_store
-                .get_ranges(&key_to_path(key), &ranges)
-                .await,
-        )?;
+        let get_ranges =
+            handle_result_notfound(self.object_store.get_ranges(&path, &ranges).await)?;
         if let Some(get_ranges) = get_ranges {
             let result = std::iter::zip(ranges, get_ranges).map(|(range, bytes)| {
-                let range_len = range.end.saturating_sub(range.start);
-                if range_len == bytes.len() as u64 {
-                    Ok(bytes)
-                } else {
-                    Err(StorageError::Other(format!(
-                        "Unexpected length of bytes returned, expected {}, got {}",
-                        range_len,
-                        bytes.len()
-                    )))
-                }
+                validate_length(bytes, range.end.saturating_sub(range.start))
             });
             Ok(Some(stream::iter(result).boxed()))
         } else {
