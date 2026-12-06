@@ -101,12 +101,14 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
     async fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
+        mut byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
-        let mut byte_ranges = byte_ranges.peekable();
-        let first = byte_ranges.next();
+        let Some(first) = byte_ranges.next() else {
+            return Ok(self.size_key(key).await?.map(|_| stream::empty().boxed()));
+        };
+        let second = byte_ranges.next();
         // Use a plain GET for a single full range to avoid an extra HEAD request.
-        if first == Some(ByteRange::from(..)) && byte_ranges.peek().is_none() {
+        if first == ByteRange::from(..) && second.is_none() {
             let bytes = self.get(key).await?;
             return Ok(bytes.map(|bytes| stream::iter([Ok(bytes)]).boxed()));
         }
@@ -114,11 +116,15 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
         let Some(size) = self.size_key(key).await? else {
             return Ok(None);
         };
-        let ranges = first
-            .into_iter()
-            .chain(byte_ranges)
-            .map(|byte_range| byte_range.to_range(size))
-            .collect::<Vec<_>>();
+        let ranges = if let Some(second) = second {
+            let mut ranges = Vec::with_capacity(byte_ranges.size_hint().0.saturating_add(2));
+            ranges.push(first.to_range(size));
+            ranges.push(second.to_range(size));
+            ranges.extend(byte_ranges.map(|byte_range| byte_range.to_range(size)));
+            ranges
+        } else {
+            vec![first.to_range(size)]
+        };
         let get_ranges = handle_result_notfound(
             self.object_store
                 .get_ranges(&key_to_path(key), &ranges)
