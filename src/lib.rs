@@ -39,7 +39,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 pub use object_store;
 use object_store::ObjectStoreExt;
 use object_store::path::Path;
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs_storage::{
     AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits, Bytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey,
@@ -103,10 +103,20 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+        let mut byte_ranges = byte_ranges.peekable();
+        let first = byte_ranges.next();
+        // Use a plain GET for a single full range to avoid an extra HEAD request.
+        if first == Some(ByteRange::from(..)) && byte_ranges.peek().is_none() {
+            let bytes = self.get(key).await?;
+            return Ok(bytes.map(|bytes| stream::iter([Ok(bytes)]).boxed()));
+        }
+
         let Some(size) = self.size_key(key).await? else {
             return Ok(None);
         };
-        let ranges = byte_ranges
+        let ranges = first
+            .into_iter()
+            .chain(byte_ranges)
             .map(|byte_range| byte_range.to_range(size))
             .collect::<Vec<_>>();
         let get_ranges = handle_result_notfound(

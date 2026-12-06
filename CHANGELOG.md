@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add trusted publishing
 
 ### Changed
+- Avoid a size request when reading a single full byte range
 - Move from the `zarrs` monorepo to `https://github.com/zarrs/zarrs_object_store`
 
 ## [0.7.0](https://github.com/zarrs/zarrs/releases/tag/zarrs_object_store-v0.7.0) - 2026-07-21
