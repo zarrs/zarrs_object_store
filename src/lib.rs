@@ -103,7 +103,7 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
-        let mut byte_ranges = byte_ranges.peekable();
+        let mut byte_ranges = byte_ranges.fuse().peekable();
         let first = byte_ranges.next();
         // Use a plain GET for a single full range to avoid an extra HEAD request.
         if first == Some(ByteRange::from(..)) && byte_ranges.peek().is_none() {
