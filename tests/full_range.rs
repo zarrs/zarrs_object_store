@@ -14,42 +14,92 @@ use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncWritableStorageTraits, byte_range::ByteRange,
 };
 
-#[derive(Clone, Debug, Default)]
-struct GetOnly {
+#[derive(Clone, Debug)]
+struct FullRangeHttp {
+    body: &'static [u8],
+    content_length: u64,
     calls: Arc<AtomicUsize>,
 }
 
-impl HttpConnector for GetOnly {
+impl FullRangeHttp {
+    fn new(body: &'static [u8], content_length: u64) -> Self {
+        Self {
+            body,
+            content_length,
+            calls: Arc::default(),
+        }
+    }
+
+    fn store(&self) -> object_store::Result<AsyncObjectStore<object_store::http::HttpStore>> {
+        object_store::http::HttpBuilder::new()
+            .with_url("https://store.example")
+            .with_http_connector(self.clone())
+            .build()
+            .map(AsyncObjectStore::new)
+    }
+}
+
+impl HttpConnector for FullRangeHttp {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         Ok(HttpClient::new(self.clone()))
     }
 }
 
 #[async_trait::async_trait]
-impl HttpService for GetOnly {
+impl HttpService for FullRangeHttp {
     async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
         assert_eq!(request.method(), "GET");
         assert!(!request.headers().contains_key("range"));
         self.calls.fetch_add(1, Ordering::Relaxed);
 
-        let mut response = HttpResponse::new(b"data".to_vec().into());
-        response.headers_mut().insert("content-length", 4.into());
+        let mut response = HttpResponse::new(self.body.to_vec().into());
+        response
+            .headers_mut()
+            .insert("content-length", self.content_length.into());
         Ok(response)
     }
 }
 
 #[tokio::test]
 async fn full_range_uses_one_get() -> Result<(), Box<dyn Error>> {
-    let connector = GetOnly::default();
-    let http = object_store::http::HttpBuilder::new()
-        .with_url("https://store.example")
-        .with_http_connector(connector.clone())
-        .build()?;
-    let store = AsyncObjectStore::new(http);
-    let bytes = store
+    let connector = FullRangeHttp::new(b"data", 4);
+    let bytes = connector
+        .store()?
         .get_partial(&"chunk".try_into()?, ByteRange::from(..))
         .await?;
     assert_eq!(bytes.as_deref(), Some(b"data".as_slice()));
+    assert_eq!(connector.calls.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_rejects_a_short_body() -> Result<(), Box<dyn Error>> {
+    let connector = FullRangeHttp::new(b"da", 4);
+    let err = connector
+        .store()?
+        .get(&"chunk".try_into()?)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Unexpected length of bytes returned, expected 4, got 2"
+    );
+    assert_eq!(connector.calls.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_range_rejects_a_short_body() -> Result<(), Box<dyn Error>> {
+    let connector = FullRangeHttp::new(b"da", 4);
+    let err = connector
+        .store()?
+        .get_partial(&"chunk".try_into()?, ByteRange::from(..))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Unexpected length of bytes returned, expected 4, got 2"
+    );
     assert_eq!(connector.calls.load(Ordering::Relaxed), 1);
     Ok(())
 }

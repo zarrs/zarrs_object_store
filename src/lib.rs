@@ -71,6 +71,17 @@ fn handle_result<T>(result: Result<T, object_store::Error>) -> Result<T, Storage
     result.map_err(|err| StorageError::Other(err.to_string()))
 }
 
+fn validate_length(bytes: Bytes, expected_len: u64) -> Result<Bytes, StorageError> {
+    let actual_len = bytes.len() as u64;
+    if actual_len == expected_len {
+        Ok(bytes)
+    } else {
+        Err(StorageError::Other(format!(
+            "Unexpected length of bytes returned, expected {expected_len}, got {actual_len}"
+        )))
+    }
+}
+
 /// An asynchronous store backed by an [`object_store::ObjectStore`].
 pub struct AsyncObjectStore<T> {
     object_store: T,
@@ -89,13 +100,13 @@ impl<T: object_store::ObjectStore> AsyncObjectStore<T> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectStore<T> {
     async fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
-        let get = handle_result_notfound(self.object_store.get(&key_to_path(key)).await)?;
-        if let Some(get) = get {
-            let bytes = handle_result(get.bytes().await)?;
-            Ok(Some(bytes))
-        } else {
-            Ok(None)
-        }
+        let Some(get) = handle_result_notfound(self.object_store.get(&key_to_path(key)).await)?
+        else {
+            return Ok(None);
+        };
+        let expected_len = get.meta.size;
+        let bytes = handle_result(get.bytes().await)?;
+        Ok(Some(validate_length(bytes, expected_len)?))
     }
 
     async fn get_partial_many<'a>(
@@ -125,28 +136,17 @@ impl<T: object_store::ObjectStore> AsyncReadableStorageTraits for AsyncObjectSto
         } else {
             vec![first.to_range(size)]
         };
-        let get_ranges = handle_result_notfound(
+        let Some(get_ranges) = handle_result_notfound(
             self.object_store
                 .get_ranges(&key_to_path(key), &ranges)
                 .await,
-        )?;
-        if let Some(get_ranges) = get_ranges {
-            let result = std::iter::zip(ranges, get_ranges).map(|(range, bytes)| {
-                let range_len = range.end.saturating_sub(range.start);
-                if range_len == bytes.len() as u64 {
-                    Ok(bytes)
-                } else {
-                    Err(StorageError::Other(format!(
-                        "Unexpected length of bytes returned, expected {}, got {}",
-                        range_len,
-                        bytes.len()
-                    )))
-                }
-            });
-            Ok(Some(stream::iter(result).boxed()))
-        } else {
-            Ok(None)
-        }
+        )?
+        else {
+            return Ok(None);
+        };
+        let result = std::iter::zip(ranges, get_ranges)
+            .map(|(range, bytes)| validate_length(bytes, range.end.saturating_sub(range.start)));
+        Ok(Some(stream::iter(result).boxed()))
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
