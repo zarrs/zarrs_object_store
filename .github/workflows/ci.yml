@@ -30,6 +30,15 @@ jobs:
       - run: cargo build ${{ matrix.features }}
       - run: cargo test ${{ matrix.features }}
       - run: cargo test ${{ matrix.features }} --examples
+  check_wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --target wasm32-unknown-unknown --features http-wasm
   test_windows:
     runs-on: windows-latest
     steps:

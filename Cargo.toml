@@ -30,6 +30,9 @@ futures = "0.3.29"
 object_store = { version = "0.14", default-features = false }
 zarrs_storage = { version = "0.4.4", features = ["async"] }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+
 [dev-dependencies]
 object_store = { version = "0.14", features = ["http"] }
 tempfile = "3"
@@ -42,3 +45,4 @@ aws = ["object_store/aws"]
 azure = ["object_store/azure"]
 gcp = ["object_store/gcp"]
 http = ["object_store/http"]
+http-wasm = ["object_store/http-base", "object_store/reqwest", "dep:getrandom"]
